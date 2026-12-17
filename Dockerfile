@@ -1,3 +1,5 @@
+# syntax=docker/dockerfile:1
+
 FROM node:24-bookworm-slim AS webui-builder
 
 WORKDIR /app
@@ -10,29 +12,65 @@ COPY nanobot/command/locales/ /app/nanobot/command/locales/
 COPY nanobot/channels/ /app/nanobot/channels/
 RUN mkdir -p /app/nanobot/web && npm run build
 
+FROM node:24-bookworm-slim AS cli-tools
+
+# CLI tools installed with npm. This stage has no dependency on the nanobot
+# source tree, so it stays cached while the application layers rebuild.
+ARG GWS_VERSION=0.22.5
+ARG LARK_CLI_VERSION=1.0.101
+ARG CODEGRAPH_VERSION=1.6.7
+ARG CF_VERSION=1.1.0
+
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates curl
+
+# npm install scripts are opt-in; @larksuite/cli and workerd (a cf dependency)
+# fetch their platform binaries in postinstall. Versions are pinned, so this
+# layer only rebuilds when a tool version changes. The npm @googleworkspace/cli
+# package ships a glibc>=2.39 binary that bookworm cannot run, so its musl
+# static build replaces it right away.
+RUN --mount=type=cache,target=/root/.npm \
+    npm install -g --prefix /opt/cli --no-fund --no-audit \
+        --allow-scripts=@larksuite/cli,workerd \
+        "@googleworkspace/cli@${GWS_VERSION}" \
+        "@larksuite/cli@${LARK_CLI_VERSION}" \
+        "@colbymchenry/codegraph@${CODEGRAPH_VERSION}" \
+        "cf@${CF_VERSION}" && \
+    case "$(dpkg --print-architecture)" in \
+        amd64) gws_arch=x86_64 ;; \
+        arm64) gws_arch=aarch64 ;; \
+        *) echo "unsupported architecture for gws" >&2; exit 1 ;; \
+    esac && \
+    curl -fsSL "https://github.com/googleworkspace/cli/releases/download/v${GWS_VERSION}/google-workspace-cli-${gws_arch}-unknown-linux-musl.tar.gz" \
+        | tar -xz -C /opt/cli/lib/node_modules/@googleworkspace/cli/bin ./gws && \
+    chmod 0755 /opt/cli/lib/node_modules/@googleworkspace/cli/bin/gws && \
+    cp "$(command -v node)" /opt/cli/bin/node && \
+    PATH="/opt/cli/bin:${PATH}" gws --version
+
 FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
 
-# Pinned version of the official Google Workspace CLI (googleworkspace/cli).
-# Installed from the musl static build so the binary runs regardless of the base
-# image's glibc version (the gnu build needs GLIBC >= 2.39).
-ARG GWS_VERSION=0.22.5
-
-# Install system dependencies + CLI tools
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates curl gnupg git bubblewrap openssh-client libmagic1 && \
+# Install system dependencies, the GitHub CLI and the Aliyun CLI in one layer.
+# apt lists live in BuildKit cache mounts, so nothing is left in the layer.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates curl gnupg git bubblewrap openssh-client libmagic1 libstdc++6 && \
     mkdir -p /etc/apt/keyrings && \
     curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | gpg --dearmor -o /etc/apt/keyrings/githubcli-archive-keyring.gpg && \
     echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list && \
     apt-get update && \
     apt-get install -y --no-install-recommends gh && \
-    GWS_ARCH=$(case "$(dpkg --print-architecture)" in amd64) echo x86_64 ;; arm64) echo aarch64 ;; *) echo x86_64 ;; esac) && \
-    curl -fsSL "https://github.com/googleworkspace/cli/releases/download/v${GWS_VERSION}/google-workspace-cli-${GWS_ARCH}-unknown-linux-musl.tar.gz" | tar -xz -C /usr/local/bin ./gws && \
-    chmod 0755 /usr/local/bin/gws && \
-    gws --version && \
-    curl -fsSL https://github.com/larksuite/cli/releases/download/v1.0.42/lark-cli-1.0.42-linux-amd64.tar.gz | tar -xz -C /usr/local/bin lark-cli && \
+    curl -fsSL "https://aliyuncli.alicdn.com/aliyun-cli-linux-latest-$(dpkg --print-architecture).tgz" | tar -xz -C /usr/local/bin aliyun && \
+    chmod 0755 /usr/local/bin/aliyun && \
     apt-get purge -y gnupg && \
-    apt-get autoremove -y && \
-    rm -rf /var/lib/apt/lists/*
+    apt-get autoremove -y
+
+# Node runtime and the npm CLIs from the cli-tools stage, in a single layer
+# placed before the application sources so source changes do not invalidate it.
+COPY --from=cli-tools /opt/cli /opt/cli
+ENV PATH="/opt/cli/bin:${PATH}"
 
 WORKDIR /app
 

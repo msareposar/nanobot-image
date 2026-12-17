@@ -6,9 +6,20 @@ Source code is not vendored here. The image is built from the upstream release
 pinned in `UPSTREAM_REF` (HKUDS/nanobot) using the `Dockerfile` in this
 repository, which is upstream's Dockerfile plus local customizations:
 
-- `gh` CLI from the GitHub APT repository
-- `gws` (Google Workspace CLI) and `lark-cli` binaries
+- `gh` CLI from the GitHub APT repository (latest at build time)
+- `gws` — Google Workspace CLI, npm `@googleworkspace/cli` (musl static binary,
+  the npm glibc build needs GLIBC >= 2.39)
+- `lark-cli` — npm `@larksuite/cli`, platform binary fetched in postinstall
+- `codegraph` — npm `@colbymchenry/codegraph`, self-contained runtime
+- `cf` — Cloudflare CLI, npm `cf`
+- `aliyun` — Aliyun CLI, official linux tarball from `aliyuncli.alicdn.com`
 - `NANOBOT_CHANNELS=discord,weixin,qq,feishu` as the default channel set
+
+The npm tools live in a `cli-tools` build stage and reach the final image in a
+single `COPY --from` layer placed before the application sources, so source
+changes never invalidate it. apt lists and the npm cache use BuildKit cache
+mounts; npm install scripts are opt-in and granted only to the packages that
+need them.
 
 ## Files
 

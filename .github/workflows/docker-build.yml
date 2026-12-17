@@ -68,8 +68,11 @@ jobs:
           docker run --rm --entrypoint sh nanobot-image:ci -c '
             set -eu
             gh --version
-            command -v gws >/dev/null
-            command -v lark-cli >/dev/null
+            gws --version
+            lark-cli --version
+            codegraph --version
+            cf --version
+            aliyun version
             python -c "import nanobot, discord, qrcode, lark_oapi, botpy"
           '
 
