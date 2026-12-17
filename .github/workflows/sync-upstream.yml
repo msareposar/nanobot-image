@@ -1,0 +1,56 @@
+name: Sync upstream Dockerfile
+
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Merge upstream Dockerfile and release pin
+        id: sync
+        run: python scripts/sync_dockerfile.py
+
+      - name: Commit synced Dockerfile
+        if: steps.sync.outputs.conflict != 'true' && (steps.sync.outputs.dockerfile_changed == 'true' || steps.sync.outputs.ref_changed == 'true')
+        run: |
+          set -eu
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Dockerfile .upstream/Dockerfile UPSTREAM_REF
+          git commit -m "chore: sync upstream Dockerfile at $(tr -d '[:space:]' < UPSTREAM_REF)"
+          git push
+
+      - name: Report merge conflict
+        if: steps.sync.outputs.conflict == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          ref=$(tr -d '[:space:]' < UPSTREAM_REF)
+          printf 'Upstream Dockerfile at `%s` could not be merged automatically.\n\nThe merge result is below. Resolve it by editing `Dockerfile`, then copy the upstream file to `.upstream/Dockerfile` and close this issue.\n\n```diff\n%s\n```\n' \
+            "$ref" "$(cat .upstream/Dockerfile.conflict)" > /tmp/conflict.md
+          existing=$(gh issue list --state open --search "Upstream Dockerfile conflict in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file /tmp/conflict.md
+          else
+            gh issue create --title "Upstream Dockerfile conflict" --body-file /tmp/conflict.md
+          fi
